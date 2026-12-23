@@ -107,6 +107,47 @@ def _proposal_patch():
 # ---------------------------------------------------------------- harness loop
 
 
+def test_evolve_dry_run_leaves_baseline_for_real_gate(tmp_path):
+    ws = build_ws(tmp_path)
+    val = val_ids(ws)
+    preview = FakeRunner()
+    before = gating.load_state(ws)
+    wiki = tmp_path / "ws" / "wiki"
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=wiki)
+    logs = [wiki / "log.md", wiki / "skill-impact.md"]
+    contents = [p.read_bytes() for p in logs]
+
+    state = harness.evolve(ws, iters=1, runner=preview, dry_run=True, verbose=False)
+
+    assert "maintain-01" in preview.calls and "propose-01" in preview.calls
+    assert state == before
+    assert not os.path.exists(gating.state_path(ws))
+    assert [p.read_bytes() for p in logs] == contents
+    assert subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=wiki) == head
+
+    runner = FakeRunner(val_pass={0: set(val[:6]), 1: set(val[:2])},
+                        proposals={1: _proposal_create()})
+    state = harness.evolve(ws, iters=1, runner=runner, verbose=False)
+    assert state["baseline"] == round(6 / len(val), 4)
+    assert state["history"][0]["accepted"] is False
+
+
+def test_evolve_dry_run_preserves_resume_point(tmp_path):
+    ws = build_ws(tmp_path)
+    runner = FakeRunner(val_pass={0: set(val_ids(ws)[:2])})
+    before = harness.evolve(ws, iters=1, runner=runner, verbose=False)
+    preview = FakeRunner()
+
+    state = harness.evolve(ws, iters=3, runner=preview, dry_run=True, verbose=False)
+
+    assert "propose-02" in preview.calls and "propose-03" in preview.calls
+    assert state == gating.load_state(ws) == before
+    runner.calls.clear()
+    harness.evolve(ws, iters=2, runner=runner, verbose=False)
+    assert "propose-02" in runner.calls
+    assert not any(tag.startswith("iter-00/") for tag in runner.calls)
+
+
 def test_evolve_accept_path(tmp_path):
     ws = build_ws(tmp_path)
     val = val_ids(ws)

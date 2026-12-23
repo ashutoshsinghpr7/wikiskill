@@ -186,10 +186,11 @@ def evolve(ws: str, iters: int = 3, model: str | None = None,
         log(f"baseline validation: {len(val)} val tasks, S0=∅")
         gate0 = gating.run_gate(ws, val, 0, model=model, runner=runner,
                                 dry_run=dry_run, overwrite=True)
-        state["baseline"] = gate0["mean"]
-        state["r_best"] = gate0["mean"]
-        wiki.append_log(ws, f"iter-00 baseline: R={gate0['mean']} (S0=∅, {len(val)} val tasks)")
-        gating.save_state(ws, state)
+        if not dry_run:
+            state["baseline"] = gate0["mean"]
+            state["r_best"] = gate0["mean"]
+            wiki.append_log(ws, f"iter-00 baseline: R={gate0['mean']} (S0=∅, {len(val)} val tasks)")
+            gating.save_state(ws, state)
 
     for k in range(state["next_iter"], iters + 1):
         if state["r_best"] == 1.0 and not no_early_stop:
@@ -204,10 +205,14 @@ def evolve(ws: str, iters: int = 3, model: str | None = None,
         sampled = sample_traces(ws, k, train_results)
         log(f"iter {k}: wiki maintenance (sampled {len(sampled)} traces)")
         maintain_step(ws, k, sampled, runner=runner, dry_run=dry_run)
-        wiki.commit(ws, f"iter-{k:02d}: maintainer updates")
+        if not dry_run:
+            wiki.commit(ws, f"iter-{k:02d}: maintainer updates")
 
         log(f"iter {k}: skill proposal")
         proposal, _ = propose_step(ws, k, train_results, runner=runner, dry_run=dry_run)
+        if dry_run:
+            # A preview produces no proposal and must not count as a completed iteration.
+            continue
         if proposal is None or proposal.get("action") == "no_action":
             wiki.append_skill_impact(
                 ws, prompts.gate_outcome_entry(ws, k, {"action": "no_action"},
