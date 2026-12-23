@@ -43,7 +43,13 @@ def grade(task: dict, sandbox: str) -> float:
             data = json.loads(read_sandbox_file(sandbox, g["file"]))
             val = data
             for key in g["path"]:
-                val = val[key]
+                try:
+                    val = val[key]
+                except TypeError:
+                    # Only a valid field name or index can fail due to the output shape.
+                    if not isinstance(key, (str, int)):
+                        raise
+                    return 0.0
             return 1.0 if normalize(val) == normalize(g["expected"]) else 0.0
         if t == "code_stdout":
             script = g.get("script", "solve.py")
