@@ -31,13 +31,10 @@ def transfer_skills(src: str, dst: str, *, force: bool = False) -> dict:
         raise ValueError(f"no active skills in source workspace: {src}")
     if not os.path.isdir(dst_dir):
         raise ValueError(f"no active skills in destination workspace: {dst}")
-    if not active_skills(src):
-        raise ValueError(f"no active skills in source workspace: {src}")
-    # destination must have its own git history so transfers can be rolled back
-    if not os.path.isdir(os.path.join(dst_dir, ".git")):
-        subprocess.run(["git", "init", "-q"], cwd=dst_dir, check=False)
-
     names = active_skills(src)
+    if not names:
+        raise ValueError(f"no active skills in source workspace: {src}")
+
     transferred, skipped = [], []
     for n in names:
         s = os.path.join(src_dir, n)
@@ -45,21 +42,27 @@ def transfer_skills(src: str, dst: str, *, force: bool = False) -> dict:
             skipped.append(n)
             continue
         t = os.path.join(dst_dir, n)
-        if os.path.exists(t) and not force:
-            skipped.append(n)
-            continue
         if os.path.exists(t):
+            # A symlink can make a single skill shared across workspaces.
+            # Removing the destination would also delete the source.
+            if not force or os.path.samefile(s, t):
+                skipped.append(n)
+                continue
             shutil.rmtree(t)
         shutil.copytree(s, t)
         transferred.append(n)
     if transferred:
-        subprocess.run(["git", "-c", "user.email=wikiskill@local",
-                        "-c", "user.name=wikiskill", "add", "-A"],
+        # A skipped transfer should leave a shared directory untouched.
+        if not os.path.isdir(os.path.join(dst_dir, ".git")):
+            subprocess.run(["git", "init", "-q"], cwd=dst_dir, check=False)
+        # Keep edits to skipped skills out of both the index update and the commit.
+        git = ["git", "--literal-pathspecs", "-c", "user.email=wikiskill@local",
+               "-c", "user.name=wikiskill"]
+        subprocess.run([*git, "add", "-A", "--", *transferred],
                        cwd=dst_dir, check=False)
-        subprocess.run(["git", "-c", "user.email=wikiskill@local",
-                        "-c", "user.name=wikiskill", "commit", "-q",
+        subprocess.run([*git, "commit", "-q",
                         "-m", f"transfer from {os.path.basename(src)}: "
-                              f"{', '.join(transferred)}"],
+                              f"{', '.join(transferred)}", "--", *transferred],
                        cwd=dst_dir, check=False)
     return {"transferred": transferred, "skipped": skipped,
             "source": os.path.basename(src), "destination": os.path.basename(dst)}
@@ -71,7 +74,8 @@ def format_report(m: dict) -> str:
         lines.append("  installed: " + ", ".join(m["transferred"]))
     if m["skipped"]:
         lines.append("  skipped:   " + ", ".join(m["skipped"]) +
-                     " (no SKILL.md or already present; use --force to overwrite)")
+                     " (no SKILL.md or already present)")
+        lines.append("  --force only overwrites distinct skill directories.")
     if not m["transferred"]:
         lines.append("  nothing to transfer")
     lines.append("  next: `wikiskill gate --iter 0` in the destination to test "
