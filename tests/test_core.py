@@ -3,7 +3,7 @@
 import os
 import pytest
 
-from wikiskill import bench, scoring, tasks as tasks_mod, traces
+from wikiskill import bench, gating, scoring, tasks as tasks_mod, traces
 
 
 def make_task(**over):
@@ -36,6 +36,42 @@ def test_grade_json_field(tmp_path):
     (tmp_path / "out.json").write_text('{"a": {"b": "42"}}')
     g = {"type": "json_field", "file": "out.json", "path": ["a", "b"], "expected": "42"}
     assert scoring.grade(make_task(grader=g), str(tmp_path)) == 1.0
+
+
+@pytest.mark.parametrize(("output", "path", "score"), [
+    ('{"a": null}', ["a", "b"], 0.0),
+    ('{"a": 42}', ["a", "b"], 0.0),
+    ('{"a": []}', ["a", "b"], 0.0),
+    ('{"a": [42]}', ["a", 0], 1.0),
+])
+def test_grade_json_field_output_shape(tmp_path, output, path, score):
+    (tmp_path / "out.json").write_text(output)
+    g = {"type": "json_field", "file": "out.json", "path": path, "expected": "42"}
+    assert scoring.grade(make_task(grader=g), str(tmp_path)) == score
+
+
+@pytest.mark.parametrize("path", [None, [[]]])
+def test_grade_json_field_invalid_path_is_a_configuration_error(tmp_path, path):
+    (tmp_path / "out.json").write_text('{"a": 42}')
+    g = {"type": "json_field", "file": "out.json", "path": path, "expected": "42"}
+    with pytest.raises(TypeError):
+        scoring.grade(make_task(grader=g), str(tmp_path))
+
+
+def test_gate_continues_after_wrong_json_shape(tmp_path):
+    g = {"type": "json_field", "file": "out.json", "path": ["a", "b"], "expected": "42"}
+    batch = [make_task(id=tid, split="val", grader=g) for tid in ("first", "second")]
+    outputs = iter(['{"a": null}', '{"a": {"b": 42}}'])
+
+    def runner(ws, prompt, *, workdir, **kw):
+        with open(os.path.join(workdir, "out.json"), "w") as f:
+            f.write(next(outputs))
+        return {"exit_code": 0}
+
+    gate = gating.run_gate(str(tmp_path), batch, 1, runner=runner)
+    assert gate["mean"] == 0.5
+    assert [traces.load_trace(str(tmp_path), 1, "val", t["id"])["score"]
+            for t in batch] == [0.0, 1.0]
 
 
 def test_grade_code_stdout(tmp_path):
